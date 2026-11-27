@@ -1,3 +1,4 @@
+import { MACRO_PRODUCT } from './qtProducts.js';
 import http from "node:http";
 import express from "express";
 import helmet from "helmet";
@@ -22,6 +23,7 @@ import { createQtRouter, createQtService } from "./qtLicenses.js";
 
 const app = express();
 const qtLicensing=createQtService();
+const macroLicensing=createQtService({product:MACRO_PRODUCT});
 
 // Railway places one reverse proxy in front of the service. Trusting exactly
 // one hop allows express-rate-limit to identify the real client without making
@@ -56,7 +58,7 @@ app.get("/health", async (_req, res) => {
   res.status(200).json({
     status: "ok",
     service: "quilted-tweaks-backend",
-    version: "0.12.1",
+    version: "0.13.0",
     uptimeSeconds: Math.floor(process.uptime()),
     qtLicensing: { protocol: 1, activationProtocol: 2, discordConfigured: qtLicensing.discord.configured, minimumVersion: config.qtMinimumVersion, maintenance: config.qtMaintenance },
     configuration: missingEnvironment.length ? "incomplete" : "ready",
@@ -95,7 +97,7 @@ app.get("/ready", async (_req, res) => {
   }
   try {
     await pool.query("SELECT 1");
-    res.json({ status: "ready", database: "ready", version: "0.12.1" });
+    res.json({ status: "ready", database: "ready", version: "0.13.0" });
   } catch (error) {
     res.status(503).json({
       status: "not-ready",
@@ -153,7 +155,9 @@ app.use("/v1", (_req, res, next) => {
 });
 
 app.use("/v1/qt-admin", createQuiltedAdminRouter({service:qtLicensing}));
-app.use("/v1/qt", createQtRouter(qtLicensing));
+app.use("/v1/qt", createQtRouter(qtLicensing,{alternateBrowserService:macroLicensing.discord}));
+app.use("/v1/qt-macro-admin", createQuiltedAdminRouter({service:macroLicensing}));
+app.use("/v1/qt-macro", createQtRouter(macroLicensing));
 app.post("/v1/licenses/activate", activate);
 app.post("/v1/internal/free-trials", requireWebsite, issueWebsiteTrial);
 app.post("/v1/auth/refresh", refresh);
@@ -207,7 +211,7 @@ app.use((error, _req, res, _next) => {
 const server = http.createServer(app);
 app.locals.broadcast = attach(server);
 server.listen(config.port, "0.0.0.0", () => {
-  console.log(`Quilted Tweaks backend 0.12.1 listening on 0.0.0.0:${config.port}`);
+  console.log(`Quilted Tweaks backend 0.13.0 listening on 0.0.0.0:${config.port}`);
   const missingEnvironment = missingRequiredEnvironment();
   if (missingEnvironment.length) {
     console.error(`[configuration] Missing required Railway variable(s): ${missingEnvironment.join(", ")}`);

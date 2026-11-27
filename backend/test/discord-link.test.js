@@ -5,23 +5,24 @@ import crypto from 'node:crypto';
 import express from 'express';
 import {PGlite} from '@electric-sql/pglite';
 process.env.JWT_SECRET='discord-fixture-'.repeat(8);process.env.ADMIN_API_KEY='discord-admin';process.env.DEVICE_HASH_PEPPER='discord-device-pepper';
-const {createQtService,createQtRouter}=await import('../src/qtLicenses.js');
+const {createQtService,createQtRouter,MACRO_PRODUCT}=await import('../src/qtLicenses.js');
 const {createWebsiteKeyService}=await import('../src/websiteKeys.js');
 const {createQuiltedAdminRouter}=await import('../src/quiltedAdmin.js');
-const db=new PGlite();for(const name of ['001_init.sql','009_qt_optimizer_licenses.sql','011_qt_website_key_batches.sql','013_qt_discord_link.sql'])await db.exec(await fs.readFile(new URL('../migrations/'+name,import.meta.url),'utf8'));
+const db=new PGlite();for(const name of ['001_init.sql','009_qt_optimizer_licenses.sql','011_qt_website_key_batches.sql','013_qt_discord_link.sql','014_qt_ultimate_macro_licenses.sql'])await db.exec(await fs.readFile(new URL('../migrations/'+name,import.meta.url),'utf8'));
 const adapt=c=>({query:async(sql,args)=>{const r=await c.query(sql,args);return {rows:r.rows,rowCount:r.rows.length};}}),execute=adapt(db).query,transaction=fn=>db.transaction(c=>fn(adapt(c)));
 const owner='111111111111111111',other='222222222222222222',actor='333333333333333333',device='QT1-'+'A'.repeat(64),deviceB='QT1-'+'B'.repeat(64);
 const oauth={DISCORD_CLIENT_ID:'444444444444444444',DISCORD_CLIENT_SECRET:'fixture-private-client-secret',DISCORD_REDIRECT_URI:'https://licensing.example.test/v1/qt/discord/callback'};
 let user={id:owner,username:'quilted_test',global_name:'Quilted Test'},calls=[],tokenFailure=false;
 const fetcher=async(url,options)=>{calls.push([url,options]);if(url.endsWith('/token/revoke'))return new Response('{}');if(url.endsWith('/token'))return new Response(JSON.stringify(tokenFailure?{error:'invalid_grant'}:{access_token:'fixture-private-access-token',token_type:'Bearer',scope:'identify'}),{status:tokenFailure?400:200});if(url.endsWith('/users/@me'))return new Response(JSON.stringify(user));throw new Error('Unexpected Discord request');};
 const svc=createQtService({execute,transaction,discordEnv:oauth,discordFetch:fetcher});
+const macro=createQtService({execute,transaction,discordEnv:oauth,discordFetch:fetcher,product:MACRO_PRODUCT});
 const stock=createWebsiteKeyService({execute,transaction});let serial=700000000000000000n;
 async function key(plan='lifetime'){return (await stock.generate({count:1,plan,trialDays:3,maxDevices:1,requestId:String(++serial)},actor)).keys[0];}
 const activation=(licenseKey,dev=device)=>({licenseKey,deviceId:dev,deviceName:'Fixture PC',appVersion:'3.0.0'});
 const proof=(gate,dev=device)=>({requestId:gate.link.requestId,pollToken:gate.link.pollToken,deviceId:dev,appVersion:'3.0.0'});
 async function open(gate){const ticket=new URL(gate.link.startUrl).searchParams.get('ticket');const start=await svc.discord.start(ticket);const url=new URL(start.url);return {start,url,query:{code:'fixture-code',state:url.searchParams.get('state'),iss:'https://discord.com'},cookies:{[start.cookieName]:start.cookieValue}};}
 async function authorize(gate){const flow=await open(gate);await svc.discord.callback(flow.query,flow.cookies);return flow;}
-const app=express();app.use(express.json());app.use('/v1/qt',createQtRouter(svc));app.use('/v1/qt-admin',createQuiltedAdminRouter({execute,transaction,service:svc}));const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
+const app=express();app.use(express.json());app.use('/v1/qt',createQtRouter(svc,{alternateBrowserService:macro.discord}));app.use('/v1/qt-macro',createQtRouter(macro));app.use('/v1/qt-macro-admin',createQuiltedAdminRouter({execute,transaction,service:macro}));app.use('/v1/qt-admin',createQuiltedAdminRouter({execute,transaction,service:svc}));const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base=`http://127.0.0.1:${server.address().port}`;
 async function api(path,{body,cookie,headers={},status=200,redirect='manual'}={}){const r=await fetch(base+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{}),...headers},...(body?{body:JSON.stringify(body)}:{}),redirect});assert.equal(r.status,status,await r.clone().text());return r;}
 
 test('valid keys return a private Discord challenge with no app grant or trial countdown',async()=>{
@@ -127,4 +128,61 @@ test('maintenance and a higher required version are rechecked after Discord appr
  await assert.rejects(()=>svc.discord.complete(proof(gate)),e=>e.code==='QT-UPDATE-REQUIRED'&&e.update.requiredVersion==='3.1.0');
  await svc.settings.forceUpdate({enabled:false},actor);
  assert.equal((await svc.discord.complete(proof(gate))).license.discordLinked,true);
+});
+
+test('Macro and Optimizer keys, Discord proofs, sessions and bulk admin actions are isolated', async () => {
+  user = { id: owner, username: 'quilted_test', global_name: 'Quilted Test' };
+  const headers = { 'X-Admin-Key': 'discord-admin', 'X-Admin-Actor': actor };
+  const issue = async route => (await api(route + '/licenses', {
+    headers, body: { plan: 'trial', trialDays: 3, discordUserId: owner, discordUsername: 'quilted_test' }
+  })).json();
+  const optimizerKey = await issue('/v1/qt-admin');
+  const macroKey = await issue('/v1/qt-macro-admin');
+  assert.equal(macroKey.license.product, MACRO_PRODUCT);
+  assert.equal(macroKey.license.expiresAt, null);
+  assert.notEqual(macroKey.licenseKey, optimizerKey.licenseKey);
+  await api('/v1/qt/licenses/activate', { body: activation(macroKey.licenseKey), status: 404 });
+  await api('/v1/qt-macro/licenses/activate', { body: activation(optimizerKey.licenseKey), status: 404 });
+  const optimizerGate = await svc.activate(activation(optimizerKey.licenseKey));
+  await authorize(optimizerGate);
+  const optimizerGrant = await svc.discord.complete(proof(optimizerGate));
+
+  const gate = await (await api('/v1/qt-macro/licenses/activate', { body: activation(macroKey.licenseKey) })).json();
+  assert.equal(gate.product, MACRO_PRODUCT);
+  const browser = await api(new URL(gate.link.startUrl).pathname + new URL(gate.link.startUrl).search, { status: 302 });
+  const cookie = browser.headers.get('set-cookie').split(';')[0];
+  const authorization = new URL(browser.headers.get('location'));
+  assert.equal(authorization.searchParams.get('redirect_uri'), oauth.DISCORD_REDIRECT_URI);
+  await api('/v1/qt/discord/callback?' + new URLSearchParams({
+    state: authorization.searchParams.get('state'), code: 'fixture-code'
+  }), { cookie, status: 303 });
+
+  await api('/v1/qt/discord/complete', { body: proof(gate), status: 401 });
+  await api('/v1/qt-macro/discord/complete', { body: proof(gate, deviceB), status: 403 });
+  const verified = await (await api('/v1/qt-macro/discord/poll', { body: proof(gate) })).json();
+  assert.equal(verified.discordUser.id, owner);
+  const macroGrant = await (await api('/v1/qt-macro/discord/complete', { body: proof(gate) })).json();
+  assert.equal(macroGrant.license.discordLinked, true);
+  assert.equal(macroGrant.license.deviceBound, true);
+  assert.ok(Date.parse(macroGrant.license.expiresAt) > Date.now());
+  const refresh = credential => ({ refreshToken: credential, deviceId: device, appVersion: '3.0.0' });
+  await api('/v1/qt/auth/refresh', { body: refresh(macroGrant.refreshToken), status: 401 });
+  await api('/v1/qt-macro/auth/refresh', { body: refresh(optimizerGrant.refreshToken), status: 401 });
+
+  const recover = async route => (await api(route + '/users/' + owner + '/licenses/reveal', {
+    headers: { 'X-Admin-Key': 'discord-admin', 'X-Admin-Actor': 'discord-self:' + owner }
+  })).json();
+  assert.deepEqual((await recover('/v1/qt-macro-admin')).licenses.map(license => license.fullKey), [macroKey.licenseKey]);
+  assert.ok((await recover('/v1/qt-admin')).licenses.every(license => license.product === 'qt-optimizer'));
+
+  await api('/v1/qt-macro-admin/maintenance', { body: { enabled: true }, headers });
+  const optimizerNext = await svc.refresh(refresh(optimizerGrant.refreshToken));
+  assert.ok(optimizerNext.accessToken);
+  await api('/v1/qt-macro/auth/refresh', { body: refresh(macroGrant.refreshToken), status: 503 });
+  await api('/v1/qt-macro-admin/maintenance', { body: { enabled: false }, headers });
+  await api('/v1/qt-macro-admin/licenses/bulk-delete', {
+    body: { scope: 'all', confirmation: 'DELETE ALL KEYS' }, headers
+  });
+  await api('/v1/qt-macro/auth/refresh', { body: refresh(macroGrant.refreshToken), status: 401 });
+  assert.ok((await svc.refresh(refresh(optimizerNext.refreshToken))).accessToken);
 });
