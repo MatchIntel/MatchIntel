@@ -38,7 +38,7 @@ export async function api(path, options = {}) {
   }
   if (!response.ok) {
     const missingQuiltedRoutes=response.status===404&&!body.code&&/^\/v1\/qt(?:-macro)?-admin[/?]/.test(routedPath);
-    const error = new Error(missingQuiltedRoutes?(product===MACRO_PRODUCT?"Deploy backend 0.13.0 or newer for QT Ultimate Macro keys.":path.includes('/website-keys/')?"Deploy Quilted Tweaks backend 0.10.0 first; its website-key routes are not available yet.":path.includes('/sales/')?"Deploy the updated Quilted Tweaks backend first; its sales/expense routes are not available yet.":path.endsWith("/force-update")?"Deploy Quilted Tweaks backend 0.8.2 first; its force-update route is not available yet.":"Deploy Quilted Tweaks backend 0.8.1 first; its licensing routes are not available yet."):body.message || `Backend returned HTTP ${response.status}`);
+    const error = new Error(missingQuiltedRoutes?(product===MACRO_PRODUCT?(path.includes("/website-keys/")?"Deploy backend 0.13.2 or newer for QT Ultimate Macro website keys.":"Deploy backend 0.13.0 or newer for QT Ultimate Macro keys."):path.includes('/website-keys/')?"Deploy Quilted Tweaks backend 0.10.0 first; its website-key routes are not available yet.":path.includes('/sales/')?"Deploy the updated Quilted Tweaks backend first; its sales/expense routes are not available yet.":path.endsWith("/force-update")?"Deploy Quilted Tweaks backend 0.8.2 first; its force-update route is not available yet.":"Deploy Quilted Tweaks backend 0.8.1 first; its licensing routes are not available yet."):body.message || `Backend returned HTTP ${response.status}`);
     error.code = missingQuiltedRoutes?"QT-BACKEND-UPDATE":body.code;
     error.status = response.status;
     throw error;

@@ -18,7 +18,11 @@ function interaction(values = {}, level = 'owner', server = guild) {
 test('registered admin commands require no user option and cap mass generation at 1000', async () => {
   const c = commands.find(c => c.name === 'genwebsitekeys'); assert.ok(c); assert.equal(c.options.find(o => o.name === 'count').max_value, 1000); assert.equal(c.options.find(o => o.name === 'count').min_value, 1);
   assert.ok(c.options.every(o => o.name !== 'user' && o.name !== 'devices')); assert.equal(c.options.find(o => o.name === 'trial_days').max_value, 30);
-  for (const n of ['genwebsitekeys', 'websitebatches', 'exportwebsitekeys']) { assert.ok(commands.some(c => c.name === n)); assert.ok(!publicCommands.some(c => c.name === n)); }
+  for (const n of ['genwebsitekeys', 'websitebatches', 'exportwebsitekeys']) {
+    const product = commands.find(c => c.name === n).options.find(o => o.name === 'product');
+    assert.deepEqual(product.choices.map(choice => choice.value), ['qt-optimizer', 'qt-ultimate-macro']);
+    assert.ok(!publicCommands.some(c => c.name === n));
+  }
   const linked = commands.find(c => c.name === 'genkey'); assert.equal(linked.options.find(o => o.name === 'user').required, true); assert.equal(linked.options.find(o => o.name === 'devices').max_value, 1);
   const source = await fs.readFile(new URL('../src/index.js', import.meta.url), 'utf8'); assert.match(source, /\.\.\.WEBSITE_KEY_COMMAND_NAMES/); assert.match(source, /\.\.\.createWebsiteKeyHandlers\(\)/); assert.match(source, /deferReply\(\{ flags: MessageFlags\.Ephemeral \}\)/);
 });
@@ -68,4 +72,25 @@ test('batch list remains within embed limits and key info identifies unlinked we
 test('old backends receive clear required-version error instead of HTML', async () => {
   const saved = globalThis.fetch; globalThis.fetch = async () => new Response('<html>Not found</html>', { status: 404 });
   try { await assert.rejects(() => api('/v1/admin/website-keys/batches'), e => e.code === 'QT-BACKEND-UPDATE' && e.message.includes('0.10.0')); } finally { globalThis.fetch = saved; }
+});
+
+test('Macro generation, listing and export use the Macro route and label the private TXT', async () => {
+  const product = 'qt-ultimate-macro';
+  const paths = [];
+  const macroBatch = { ...batch, product };
+  const handlers = createWebsiteKeyHandlers({ request: async (path, options) => {
+    paths.push(routeApiPath(path, options.product));
+    return path.includes('?limit=') ? { batches: [macroBatch] } : { ...result(), batch: macroBatch };
+  } });
+  const i = interaction({ product, count: 2, plan: 'lifetime', batch_id: id });
+  await handlers.genwebsitekeys(i);
+  await handlers.websitebatches(i);
+  await handlers.exportwebsitekeys(i);
+  const root = '/v1/qt-macro-admin/website-keys/batches';
+  assert.deepEqual(paths, [root, root + '?limit=10', root + '/' + id + '?unusedOnly=true']);
+  assert.equal(i.replies[0].files[0].name, `QT-Macro-Website-Keys-${id}.txt`);
+  assert.match(i.replies[0].embeds[0].data.description, /QT Ultimate Macro/);
+  assert.equal(i.replies[0].files[0].attachment.toString('utf8'), keys.join('\r\n') + '\r\n');
+  const wrongProduct = createWebsiteKeyHandlers({ request: async () => result() });
+  await assert.rejects(() => wrongProduct.exportwebsitekeys(i), /different product/);
 });

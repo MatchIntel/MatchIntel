@@ -413,7 +413,7 @@ async function handleHelp(interaction) {
     { name: "Staff", value: "`/genkey product:` `/keyinfo user:@customer` `/finduser` `/listkeys` `/resetdevices` `/devices` `/versionstatus` `/systemstatus`" },
     { name: "Admin", value: "`/reissuekey` `/revokekey` `/revokeuser` `/restorekey` `/convertkey` `/transferkey` `/deletekey` `/extendkey` `/extendallkeys` `/maintenance` `/auditlog` `/setupwelcome` `/testwelcome` `/setuptickets`" },
     { name: "Sales", value: "Staff: `/confirm` `/products`\nAdmin/owner: `/addproduct` `/editproduct` `/dashboard` `/sales` `/voidsale` `/expense` `/expenses` `/voidexpense`\nAll sales replies are private. Amounts are USD." },
-    { name: "Website key stock (admin/owner)", value: "`/genwebsitekeys` generates 1–1000 one-PC keys without a Discord customer and sends a private TXT. `/websitebatches` lists batches; `/exportwebsitekeys` recovers a batch." },
+    { name: "Website key stock (admin/owner)", value: "`/genwebsitekeys` generates 1–1000 one-PC keys for the chosen product and sends a private TXT. Select the same product in `/websitebatches` or `/exportwebsitekeys`." },
     { name: "Owner only", value: "`/deleteallkeys` `/setversion` `/forceupdate` `/sendthismessage` `/publishupdate` `/paymentreminder`" },
     { name: "Your access", value: accessLevel(interaction) },
     { name: "Deletion safety", value: "Revoking disables a key but keeps its record. Deleting permanently removes it and cannot be undone." }
@@ -511,7 +511,7 @@ client.on("messageCreate", message => {
 });
 
 client.once(Events.ClientReady, async () => {
-  console.log(`Quilted Tweaks Helper 0.13.0 logged in as ${client.user.tag}`);
+  console.log(`Quilted Tweaks Helper 0.13.2 logged in as ${client.user.tag}`);
   console.log(`Registered ${commands.length} guild commands in ${config.guildId}`);
   client.user.setPresence({ activities: [{ name: "Quilted Tweaks Support" }], status: "online" });
   try {
