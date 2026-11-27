@@ -8,8 +8,9 @@ process.env.JWT_SECRET='discord-fixture-'.repeat(8);process.env.ADMIN_API_KEY='d
 const {createQtService,createQtRouter,MACRO_PRODUCT}=await import('../src/qtLicenses.js');
 const {createWebsiteKeyService}=await import('../src/websiteKeys.js');
 const {createQuiltedAdminRouter}=await import('../src/quiltedAdmin.js');
-const db=new PGlite();for(const name of ['001_init.sql','009_qt_optimizer_licenses.sql','011_qt_website_key_batches.sql','013_qt_discord_link.sql','014_qt_ultimate_macro_licenses.sql'])await db.exec(await fs.readFile(new URL('../migrations/'+name,import.meta.url),'utf8'));
+const db=new PGlite();for(const name of ['001_init.sql','009_qt_optimizer_licenses.sql','011_qt_website_key_batches.sql','013_qt_discord_link.sql','014_qt_ultimate_macro_licenses.sql','015_qt_discord_avatars.sql'])await db.exec(await fs.readFile(new URL('../migrations/'+name,import.meta.url),'utf8'));
 const adapt=c=>({query:async(sql,args)=>{const r=await c.query(sql,args);return {rows:r.rows,rowCount:r.rows.length};}}),execute=adapt(db).query,transaction=fn=>db.transaction(c=>fn(adapt(c)));
+const avatar='a_'+'12ab'.repeat(8);
 const owner='111111111111111111',other='222222222222222222',actor='333333333333333333',device='QT1-'+'A'.repeat(64),deviceB='QT1-'+'B'.repeat(64);
 const oauth={DISCORD_CLIENT_ID:'444444444444444444',DISCORD_CLIENT_SECRET:'fixture-private-client-secret',DISCORD_REDIRECT_URI:'https://licensing.example.test/v1/qt/discord/callback'};
 let user={id:owner,username:'quilted_test',global_name:'Quilted Test'},calls=[],tokenFailure=false;
@@ -131,7 +132,7 @@ test('maintenance and a higher required version are rechecked after Discord appr
 });
 
 test('Macro and Optimizer keys, Discord proofs, sessions and bulk admin actions are isolated', async () => {
-  user = { id: owner, username: 'quilted_test', global_name: 'Quilted Test' };
+  user = { id: owner, username: 'quilted_test', global_name: 'Quilted Test', avatar };
   const headers = { 'X-Admin-Key': 'discord-admin', 'X-Admin-Actor': actor };
   const issue = async route => (await api(route + '/licenses', {
     headers, body: { plan: 'trial', trialDays: 3, discordUserId: owner, discordUsername: 'quilted_test' }
@@ -161,6 +162,7 @@ test('Macro and Optimizer keys, Discord proofs, sessions and bulk admin actions 
   await api('/v1/qt-macro/discord/complete', { body: proof(gate, deviceB), status: 403 });
   const verified = await (await api('/v1/qt-macro/discord/poll', { body: proof(gate) })).json();
   assert.equal(verified.discordUser.id, owner);
+  assert.equal(verified.discordUser.avatarHash, avatar);
   const macroGrant = await (await api('/v1/qt-macro/discord/complete', { body: proof(gate) })).json();
   assert.equal(macroGrant.license.discordLinked, true);
   assert.equal(macroGrant.license.deviceBound, true);
@@ -185,4 +187,28 @@ test('Macro and Optimizer keys, Discord proofs, sessions and bulk admin actions 
   });
   await api('/v1/qt-macro/auth/refresh', { body: refresh(macroGrant.refreshToken), status: 401 });
   assert.ok((await svc.refresh(refresh(optimizerNext.refreshToken))).accessToken);
+});
+
+test('a failed HTTP callback removes the authorization code from the result URL', async () => {
+  const gate = await svc.activate(activation(await key()));
+  const flow = await open(gate);
+  const request = await api('/v1/qt/discord/callback?' + new URLSearchParams(flow.query), { status: 303 });
+  assert.equal(request.headers.get('location'), '/v1/qt/discord/result?status=incomplete');
+  const result = await api(request.headers.get('location'));
+  assert.match(await result.text(), /Discord sign-in incomplete/);
+  assert.equal((await svc.discord.poll(proof(gate))).phase, 'authorizing');
+});
+
+test('invalid Discord avatar values are discarded without blocking verification', async () => {
+  const original = user;
+  user = { ...user, id: owner, avatar: 'https://invalid.example/avatar.png' };
+  try {
+    const gate = await svc.activate(activation(await key()));
+    await authorize(gate);
+    const verified = await svc.discord.poll(proof(gate));
+    assert.equal(verified.phase, 'verified');
+    assert.equal(verified.discordUser.avatarHash, null);
+  } finally {
+    user = original;
+  }
 });

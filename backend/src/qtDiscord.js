@@ -6,6 +6,7 @@ import { encryptLicenseKey, decryptLicenseKey, randomToken, randomUuid, sha256 }
 
 const fail=(status,code,message)=>{throw Object.assign(new Error(message),{status,code});};
 const secret=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{43,128}$/.test(value);
+const avatarHash=value=>typeof value==='string'&&/^(?:a_)?[0-9a-f]{32}$/.test(value)?value:null;
 const id=value=>typeof value==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 const equal=(a,b)=>{const left=Buffer.from(String(a||'')),right=Buffer.from(String(b||''));return left.length===right.length&&crypto.timingSafeEqual(left,right);};
 const clean=(value,max)=>String(value||'').replace(/[\u0000-\u001f\u007f]/g,'').slice(0,max);
@@ -37,15 +38,15 @@ export function createDiscordLink({execute,transaction,lookup,usable,runtime,fin
   let token;
   const form={grant_type:'authorization_code',client_id:clientId,client_secret:clientSecret,redirect_uri:redirectUri,code,code_verifier:verifier};
   try {
-   const response=await fetcher('https://discord.com/api/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','User-Agent':'QuiltedTweaks-Helper/0.13.0'},body:new URLSearchParams(form),signal:AbortSignal.timeout(12000),redirect:'error'});
+   const response=await fetcher('https://discord.com/api/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','User-Agent':'QuiltedTweaks-Helper/0.13.1'},body:new URLSearchParams(form),signal:AbortSignal.timeout(12000),redirect:'error'});
    if(!response.ok)fail(502,'QT-DISCORD-EXCHANGE','Discord could not verify this sign-in. Return to QT and try again.');
    const data=await response.json();token=data.access_token;
    if(typeof token!=='string'||token.length<10||String(data.token_type).toLowerCase()!=='bearer'||!String(data.scope||'').split(/\s+/).includes('identify'))fail(502,'QT-DISCORD-RESPONSE','Discord returned an incomplete identity response. Try again.');
-   const identity=await fetcher('https://discord.com/api/v10/users/@me',{headers:{Authorization:'Bearer '+token,'User-Agent':'QuiltedTweaks-Helper/0.13.0'},signal:AbortSignal.timeout(12000),redirect:'error'});
+   const identity=await fetcher('https://discord.com/api/v10/users/@me',{headers:{Authorization:'Bearer '+token,'User-Agent':'QuiltedTweaks-Helper/0.13.1'},signal:AbortSignal.timeout(12000),redirect:'error'});
    if(!identity.ok)fail(502,'QT-DISCORD-IDENTITY','Discord could not read your account. Try signing in again.');
    const user=await identity.json();
    if(!/^\d{15,25}$/.test(String(user.id))||user.bot||typeof user.username!=='string'||!user.username)fail(502,'QT-DISCORD-IDENTITY','Discord did not return a valid user account.');
-   return {id:String(user.id),username:clean(user.username,100),displayName:clean(user.global_name||user.username,100)};
+   return {id:String(user.id),username:clean(user.username,100),displayName:clean(user.global_name||user.username,100),avatarHash:avatarHash(user.avatar)};
   } finally {
    if(typeof token==='string')try {await fetcher('https://discord.com/api/oauth2/token/revoke',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:clientId,client_secret:clientSecret,token,token_type_hint:'access_token'}),signal:AbortSignal.timeout(5000),redirect:'error'});}catch{}
   }
@@ -97,7 +98,7 @@ export function createDiscordLink({execute,transaction,lookup,usable,runtime,fin
     const license=(await execute(`SELECT * FROM ${tables.licenses} WHERE id=$1`,[request.license_id])).rows[0];
     if(!license)fail(404,'QT-KEY-NOT-FOUND','This key no longer exists.');validLicense(license,request);
     if(license.discord_user_id&&license.discord_user_id!==user.id)fail(403,'QT-DISCORD-OWNER','This key belongs to a different Discord account. Sign in with the account that owns it, or contact support.');
-    const updated=await execute(`UPDATE ${tables.discordRequests} SET phase='verified',discord_user_id=$2,discord_username=$3,discord_display_name=$4,verifier_ciphertext=NULL WHERE id=$1 AND phase='exchanging' AND expires_at>NOW() RETURNING id`,[request.id,user.id,user.username,user.displayName]);
+    const updated=await execute(`UPDATE ${tables.discordRequests} SET phase='verified',discord_user_id=$2,discord_username=$3,discord_display_name=$4,discord_avatar_hash=$5,verifier_ciphertext=NULL WHERE id=$1 AND phase='exchanging' AND expires_at>NOW() RETURNING id`,[request.id,user.id,user.username,user.displayName,user.avatarHash]);
     if(!updated.rowCount)fail(410,'QT-DISCORD-EXPIRED','This sign-in was replaced or expired. Start again from QT.');
     return {verified:true,cookieName:cookieName(request)};
    }catch(error){await execute(`UPDATE ${tables.discordRequests} SET phase='denied',failure_message=$2,verifier_ciphertext=NULL WHERE id=$1 AND phase='exchanging'`,[request.id,error.status?error.message:'Discord sign-in could not finish. Click Continue with Discord to retry.']);throw error;}
@@ -106,7 +107,7 @@ export function createDiscordLink({execute,transaction,lookup,usable,runtime,fin
    await runtime(body.appVersion);const request=await requestFor(body);
    const row=(await execute(`SELECT * FROM ${tables.licenses} WHERE id=$1`,[request.license_id])).rows[0];if(!row)fail(404,'QT-KEY-NOT-FOUND','This key no longer exists.');validLicense(row,request);
    if(['consumed','cancelled'].includes(request.phase))fail(410,'QT-DISCORD-EXPIRED','This sign-in is no longer active. Enter your key again.');
-   return {product,phase:request.phase,...(request.phase==='verified'?{discordUser:{id:request.discord_user_id,username:request.discord_username,displayName:request.discord_display_name}}:{}),...(request.phase==='denied'?{message:request.failure_message}:{} )};
+   return {product,phase:request.phase,...(request.phase==='verified'?{discordUser:{id:request.discord_user_id,username:request.discord_username,displayName:request.discord_display_name,avatarHash:request.discord_avatar_hash??null}}:{}),...(request.phase==='denied'?{message:request.failure_message}:{} )};
   },
   async complete(body) {
    await runtime(body.appVersion);const original=await requestFor(body);
@@ -118,12 +119,12 @@ export function createDiscordLink({execute,transaction,lookup,usable,runtime,fin
     if(row.discord_user_id&&row.discord_user_id!==request.discord_user_id)fail(403,'QT-DISCORD-OWNER','This key belongs to another Discord account.');
     row=(await client.query(`UPDATE ${tables.licenses} SET discord_user_id=$2,discord_username=$3,discord_verified_at=NOW(),discord_verified_user_id=$2,discord_verified_device_hash=$4,token_version=token_version+1,updated_at=NOW() WHERE id=$1 RETURNING *`,[row.id,request.discord_user_id,request.discord_username,request.device_hash])).rows[0];
     await client.query(`UPDATE ${tables.refreshTokens} SET revoked_at=NOW() WHERE license_id=$1 AND revoked_at IS NULL`,[row.id]);
-    await client.query(`UPDATE ${tables.discordRequests} SET phase='consumed',completed_at=NOW(),verifier_ciphertext=NULL WHERE id=$1`,[request.id]);
+    await client.query(`UPDATE ${tables.discordRequests} SET phase='consumed',completed_at=NOW(),verifier_ciphertext=NULL,discord_avatar_hash=NULL WHERE id=$1`,[request.id]);
     await audit(client,'discord_linked',request.discord_user_id,row.id,{source:row.issuance_source||'discord'});
     return finishActivation(client,row,request.device_hash,request.device_name);
    });
   },
-  async cancel(body) {const request=await requestFor(body);await execute(`UPDATE ${tables.discordRequests} SET phase='cancelled',verifier_ciphertext=NULL WHERE id=$1 AND phase NOT IN ('consumed','cancelled')`,[request.id]);return {product,phase:'cancelled'};}
+  async cancel(body) {const request=await requestFor(body);await execute(`UPDATE ${tables.discordRequests} SET phase='cancelled',verifier_ciphertext=NULL,state_hash=NULL,browser_hash=NULL,discord_avatar_hash=NULL WHERE id=$1 AND phase NOT IN ('consumed','cancelled')`,[request.id]);return {product,phase:'cancelled'};}
  };
 }
 const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -138,8 +139,12 @@ export function createDiscordRouter(service, { alternateBrowserService } = {}) {
  const json=fn=>async(req,res)=>{try{res.json(await fn(req.body||{}));}catch(e){res.status(e.status||500).json({code:e.code||'QT-DISCORD-UNAVAILABLE',message:e.status?e.message:'Discord sign-in is temporarily unavailable. Try again shortly.',...(e.status===426?e.update:{})});}};
  const startLimit=rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false,message:{code:'QT-DISCORD-RATE',message:'Too many Discord sign-in requests. Wait a minute.'}});
  router.get('/start',startLimit,async(req,res)=>{try{const r=await (await browserService('start',req.query.ticket)).start(req.query.ticket);res.setHeader('Set-Cookie',`${r.cookieName}=${r.cookieValue}; Path=/v1/qt/discord; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);res.redirect(302,r.url);}catch(e){page(res,e.status||500,'Sign-in unavailable',e.status?e.message:'Return to QT and try again.');}});
- router.get('/callback',startLimit,async(req,res)=>{try{const cookies=Object.fromEntries(String(req.headers.cookie||'').split(';').map(x=>x.trim().split('=')));const r=await (await browserService('callback',req.query.state)).callback(req.query,cookies);res.setHeader('Set-Cookie',`${r.cookieName}=; Path=/v1/qt/discord; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);res.redirect(303,'/v1/qt/discord/result?status='+(r.verified?'verified':'cancelled'));}catch(e){page(res,e.status||500,'Discord sign-in incomplete',e.status?e.message:'Return to QT and try again.');}});
- router.get('/result',(req,res)=>req.query.status==='verified'?page(res,200,'You’re signed in.','Discord verified your account. Return to the QT app where you started sign-in to finish linking your key.',true):page(res,200,'Sign-in cancelled','No account was linked. Return to the QT app and try again.'));
+ router.get('/callback',startLimit,async(req,res)=>{try{const cookies=Object.fromEntries(String(req.headers.cookie||'').split(';').map(x=>x.trim().split('=')));const r=await (await browserService('callback',req.query.state)).callback(req.query,cookies);res.setHeader('Set-Cookie',`${r.cookieName}=; Path=/v1/qt/discord; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);res.redirect(303,'/v1/qt/discord/result?status='+(r.verified?'verified':'cancelled'));}catch{res.redirect(303,'/v1/qt/discord/result?status=incomplete');}});
+ router.get('/result',(req,res)=>{
+  if(req.query.status==='verified')return page(res,200,'You’re signed in.','Return to the QT app to confirm your Discord account.',true);
+  if(req.query.status==='cancelled')return page(res,200,'Sign-in cancelled','Return to the QT app to try again.');
+  return page(res,200,'Discord sign-in incomplete','Return to the QT app and start a fresh sign-in.');
+ });
  router.post('/poll',rateLimit({windowMs:60000,limit:60,standardHeaders:true,legacyHeaders:false,message:{code:'QT-DISCORD-RATE',message:'Please wait before checking sign-in again.'}}),json(body=>service.poll(body)));
  router.post('/complete',startLimit,json(body=>service.complete(body)));
  router.post('/cancel',startLimit,json(body=>service.cancel(body)));
