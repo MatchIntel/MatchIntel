@@ -1,7 +1,8 @@
+import * as licenseProducts from '../src/licenseProducts.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 for(const[k,v]of Object.entries({DISCORD_TOKEN:'fixture',DISCORD_CLIENT_ID:'111111111111111111',DISCORD_GUILD_ID:'111111111111111111',BACKEND_URL:'https://example.invalid',BACKEND_ADMIN_KEY:'fixture',OWNER_DISCORD_IDS:'111111111111111111',ADMIN_ROLE_IDS:'333333333333333333'}))process.env[k]=v;
 const {commands}=await import('../src/commands.js');const {accessLevel}=await import('../src/access.js');const {routeApiPath,api}=await import('../src/api.js');const formats=await import('../src/format.js');const source=fs.readFileSync(new URL('../src/index.js',import.meta.url),'utf8');
-const compile=api=>vm.runInNewContext(source.slice(source.indexOf('async function handleForceUpdate('),source.indexOf('async function handleVersionStatus('))+'\nhandleForceUpdate',{...formats,api,accessLevel});
+const compile=api=>vm.runInNewContext(source.slice(source.indexOf('async function handleForceUpdate('),source.indexOf('async function handleVersionStatus('))+'\nhandleForceUpdate',{...formats,...licenseProducts,api,accessLevel});
 const interaction=(user,opts={},roles=[])=>({user:{id:user},member:{roles},options:{getBoolean:()=>opts.enabled,getString:n=>opts[n]||null},editReply:async x=>x});
 test('command is registered and restricted to configured owners',async()=>{
  const c=commands.find(c=>c.name==='forceupdate');assert.ok(c);assert.equal(c.options[0].name,'enabled');assert.ok(c.options[0].required);assert.match(source,/OWNER_ONLY_COMMANDS = new Set\([^;]*"forceupdate"/);

@@ -1,3 +1,4 @@
+import { selectedLicenseProduct, licenseProductName } from './licenseProducts.js';
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -729,7 +730,10 @@ export async function handleWhatsMyKey(interaction) {
     });
   }
   await interaction.deferReply();
+  const product = selectedLicenseProduct(interaction);
+  const appName = licenseProductName(product);
   const result = await api(`/v1/admin/users/${interaction.user.id}/licenses/reveal`, {
+    product,
     actor: `discord-self:${interaction.user.id}`
   });
   const licenses = Array.isArray(result.licenses) ? result.licenses : [];
@@ -755,7 +759,7 @@ export async function handleWhatsMyKey(interaction) {
     }
     const builder = new EmbedBuilder()
       .setColor(license.isUsable ? COLORS.green : COLORS.yellow)
-      .setTitle(`${license.plan === "lifetime" ? "Lifetime" : "Trial"} Quilted Tweaks key`)
+      .setTitle(`${license.plan === "lifetime" ? "Lifetime" : "Trial"} ${appName} key`)
       .setDescription(description)
       .addFields(...fields);
     if (license.activatedAt) builder.addFields({ name: "First activated", value: discordTime(license.activatedAt), inline: true });
@@ -778,7 +782,10 @@ export async function handleWhatsMyTrialKey(interaction) {
   }
 
   await interaction.deferReply();
+  const product = selectedLicenseProduct(interaction);
+  const appName = licenseProductName(product);
   const result = await api(`/v1/admin/users/${interaction.user.id}/website-trial/reveal`, {
+    product,
     actor: `discord-trial-self:${interaction.user.id}`
   });
 
@@ -811,7 +818,7 @@ export async function handleWhatsMyTrialKey(interaction) {
   const trialEmbed = new EmbedBuilder()
     .setColor(trial.isUsable ? COLORS.green : COLORS.yellow)
     .setAuthor({ name: "PRIVATE — your Quilted Tweaks timed key" })
-    .setTitle("Your Quilted Tweaks timed key")
+    .setTitle(`Your ${appName} timed key`)
     .setDescription(`\`\`\`text\n${trial.fullKey}\n\`\`\``)
     .addFields(...fields)
     .setFooter({ text: "The trial countdown starts only after the key is successfully activated in the Quilted Tweaks app." });

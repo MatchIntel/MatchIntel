@@ -22,7 +22,7 @@ function interaction(values = {}, { level = 'owner', command = 'confirm', server
   i.respond = async choices => { i.choices = choices; i.responded = true; };
   return i;
 }
-test('sales commands have valid options, autocomplete, and distinct access without changing /genkey', () => {
+test('sales commands have valid options, autocomplete, and distinct access alongside the licensing picker', () => {
   for (const name of ['confirm', 'addproduct', 'editproduct', 'products', 'dashboard', 'sales', 'voidsale']) assert.ok(commands.some(c => c.name === name));
   for (const name of ['confirm', 'editproduct', 'dashboard']) assert.equal(commands.find(c => c.name === name).options.find(o => o.name === 'product').autocomplete, true);
   for (const c of commands) {
@@ -30,7 +30,7 @@ test('sales commands have valid options, autocomplete, and distinct access witho
     let optional = false;
     for (const o of c.options || []) { assert.ok(o.description.length <= 100); if (!o.required) optional = true; else assert.equal(optional, false, c.name); }
   }
-  assert.equal(commands.find(c => c.name === 'genkey').options.some(o => o.name === 'product'), false);
+  assert.equal(commands.find(c => c.name === 'genkey').options.some(o => o.name === 'product' && o.choices?.length === 2), true);
   assert.equal(publicCommands.some(c => c.name === 'confirm' || c.name === 'dashboard'), false);
   assert.match(source, /\.\.\.SALES_ADMIN_COMMANDS/); assert.match(source, /isAutocomplete\(\)/); assert.match(source, /deferReply\(\{ flags: MessageFlags\.Ephemeral \}\)/);
 });

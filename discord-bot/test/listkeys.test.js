@@ -1,3 +1,4 @@
+import * as licenseProducts from '../src/licenseProducts.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,7 +16,7 @@ const licenses = Array.from({ length: 25 }, (_, n) => ({
 }));
 function compile(name, next, request) {
   return vm.runInNewContext(source.slice(source.indexOf('async function ' + name), source.indexOf('async function ' + next)) + '\n' + name,
-    { ...formats, api: request, URLSearchParams, username: user => user.username });
+    { ...formats, ...licenseProducts, api: request, URLSearchParams, username: user => user.username });
 }
 function interaction({ limit = null, status = null, plan = null } = {}) {
   const replies = [];

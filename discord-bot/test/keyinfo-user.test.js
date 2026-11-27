@@ -27,7 +27,7 @@ function fixture({ authorize = () => true, data = licenses } = {}) {
 const json = value => JSON.stringify(value);
 test('slash definition offers optional Discord user and backwards-compatible reference', () => {
   const command = commands.find(c => c.name === 'keyinfo');
-  assert.deepEqual(command.options.map(o => [o.name, o.type, !!o.required]), [['user', 6, false], ['reference', 3, false]]);
+  assert.deepEqual(command.options.map(o => [o.name, o.type, !!o.required]), [['user', 6, false], ['reference', 3, false], ['product', 3, false]]);
 });
 test('Discord lookup shows complete keys and statuses with private bounded pages', async () => {
   const f = fixture(), i = interaction(); await f.keyinfo(i);

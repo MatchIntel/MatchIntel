@@ -1,3 +1,4 @@
+import { selectedLicenseProduct, licenseProductName } from './licenseProducts.js';
 import { Client, Events, GatewayIntentBits, MessageFlags, REST, Routes } from "discord.js";
 import { config } from "./config.js";
 import { commands, publicCommands } from "./commands.js";
@@ -64,7 +65,7 @@ async function handleGenKey(interaction) {
   const note = interaction.options.getString("note") || "";
   const result = await api("/v1/admin/licenses", {
     method: "POST",
-    actor: interaction.user.id,
+    product: selectedLicenseProduct(interaction), actor: interaction.user.id,
     body: JSON.stringify({
       plan, trialDays, maxDevices, note,
       discordUserId: target.id,
@@ -73,6 +74,7 @@ async function handleGenKey(interaction) {
     })
   });
   const expires = licenseExpiryText(result.license);
+  const appName = licenseProductName(result.license.product);
   const customerFields = [
     { name: "License key", value: `\`${result.licenseKey}\`` },
     { name: "Plan", value: result.license.plan, inline: true },
@@ -89,14 +91,14 @@ async function handleGenKey(interaction) {
     });
     customerFields.push({
       name: "When the timer starts",
-      value: "Only after the key is successfully activated in the Quilted Tweaks app for the first time."
+      value: `After the first successful activation in ${appName}.`
     });
   }
-  const customerEmbed = embed("Your Quilted Tweaks license", customerFields, COLORS.purple);
+  const customerEmbed = embed(`Your ${appName} license`, customerFields, COLORS.purple);
   let delivery = "Sent by DM.";
   try { await target.send({ embeds: [customerEmbed] }); }
   catch { delivery = "DM failed. Copy the key below and send it securely."; }
-  return interaction.editReply({ embeds: [embed("Quilted Tweaks key generated", [
+  return interaction.editReply({ embeds: [embed(`${appName} key generated`, [
     { name: "Customer", value: `${target} (\`${target.id}\`)` },
     { name: "Key", value: `\`${result.licenseKey}\`` },
     { name: "License ID", value: `\`${result.license.id}\`` },
@@ -121,7 +123,7 @@ async function handleReissueKey(interaction) {
   const confirmation = interaction.options.getString("confirmation", true);
   const result = await api("/v1/admin/licenses/reissue", {
     method: "POST",
-    actor: interaction.user.id,
+    product: selectedLicenseProduct(interaction), actor: interaction.user.id,
     body: JSON.stringify({ reference, confirmation })
   });
   return interaction.editReply({ embeds: [embed("Quilted Tweaks key reissued", [
@@ -132,7 +134,7 @@ async function handleReissueKey(interaction) {
 
 async function handleFindUser(interaction) {
   const target = interaction.options.getUser("user", true);
-  const result = await api(`/v1/admin/users/${target.id}/licenses`, { actor: interaction.user.id });
+  const result = await api(`/v1/admin/users/${target.id}/licenses`, { product: selectedLicenseProduct(interaction), actor: interaction.user.id });
   const lines = result.licenses.slice(0, 20).map(licenseLabel);
   return interaction.editReply({ embeds: [embed(`Keys linked to ${username(target)}`, [
     { name: "Discord account", value: `${target} (\`${target.id}\`)` },
@@ -146,7 +148,7 @@ async function handleListKeys(interaction) {
   const params = new URLSearchParams({ limit: String(limit) });
   if (status) params.set("status", status);
   if (plan) params.set("plan", plan);
-  const result = await api(`/v1/admin/licenses?${params}`, { actor: interaction.user.id });
+  const result = await api(`/v1/admin/licenses?${params}`, { product: selectedLicenseProduct(interaction), actor: interaction.user.id });
   const lines = result.licenses.map(license => `${licenseLabel(license)}${license.discordUserId ? ` • <@${license.discordUserId}>` : " • Unlinked"}`);
   const fields = lines.map((value, index) => ({ name: `Key ${index + 1}`, value }));
   return interaction.editReply({ embeds: [embed("Recent Quilted Tweaks keys", fields.length ? fields : [
@@ -158,7 +160,7 @@ async function handleResetDevices(interaction) {
   if (interaction.options.getSubcommand() === "user") {
     const target = interaction.options.getUser("user", true);
     const result = await api(`/v1/admin/users/${target.id}/reset-devices`, {
-      method: "POST", actor: interaction.user.id, body: "{}"
+      method: "POST", product: selectedLicenseProduct(interaction), actor: interaction.user.id, body: "{}"
     });
     return interaction.editReply({ embeds: [embed("User devices reset", [
       { name: "Customer", value: `${target} (\`${target.id}\`)` },
@@ -170,7 +172,7 @@ async function handleResetDevices(interaction) {
   }
   const ref = interaction.options.getString("license", true);
   const result = await api(`/v1/admin/licenses/${encodeURIComponent(ref)}/reset-devices`, {
-    method: "POST", actor: interaction.user.id, body: "{}"
+    method: "POST", product: selectedLicenseProduct(interaction), actor: interaction.user.id, body: "{}"
   });
   return interaction.editReply({ embeds: [embed("License devices reset", [
     { name: "License ID", value: `\`${result.license.id}\`` },
@@ -182,7 +184,7 @@ async function handleResetDevices(interaction) {
 
 async function handleDevices(interaction) {
   const ref = interaction.options.getString("license", true);
-  const result = await api(`/v1/admin/licenses/${encodeURIComponent(ref)}/devices`, { actor: interaction.user.id });
+  const result = await api(`/v1/admin/licenses/${encodeURIComponent(ref)}/devices`, { product: selectedLicenseProduct(interaction), actor: interaction.user.id });
   const lines = result.devices.map((device, index) =>
     `**${index + 1}. ${device.name}**\n${device.hash} • Last used ${discordTime(device.lastSeenAt)}`
   );
@@ -195,7 +197,7 @@ async function handleRevokeKey(interaction) {
   const ref = interaction.options.getString("license", true);
   const reason = interaction.options.getString("reason", true);
   const result = await api(`/v1/admin/licenses/${encodeURIComponent(ref)}/revoke`, {
-    method: "POST", actor: interaction.user.id, body: JSON.stringify({ reason })
+    method: "POST", product: selectedLicenseProduct(interaction), actor: interaction.user.id, body: JSON.stringify({ reason })
   });
   return interaction.editReply({ embeds: [embed("Key revoked", licenseFields(result.license), COLORS.red)] });
 }
@@ -204,7 +206,7 @@ async function handleRevokeUser(interaction) {
   const target = interaction.options.getUser("user", true);
   const reason = interaction.options.getString("reason", true);
   const result = await api(`/v1/admin/users/${target.id}/revoke`, {
-    method: "POST", actor: interaction.user.id, body: JSON.stringify({ reason })
+    method: "POST", product: selectedLicenseProduct(interaction), actor: interaction.user.id, body: JSON.stringify({ reason })
   });
   return interaction.editReply({ embeds: [embed("User licenses revoked", [
     { name: "Customer", value: `${target} (\`${target.id}\`)` },
@@ -216,7 +218,7 @@ async function handleRevokeUser(interaction) {
 async function handleRestore(interaction) {
   const ref = interaction.options.getString("license", true);
   const result = await api(`/v1/admin/licenses/${encodeURIComponent(ref)}/restore`, {
-    method: "POST", actor: interaction.user.id, body: "{}"
+    method: "POST", product: selectedLicenseProduct(interaction), actor: interaction.user.id, body: "{}"
   });
   return interaction.editReply({ embeds: [embed("Key restored", licenseFields(result.license), COLORS.green)] });
 }
@@ -224,7 +226,7 @@ async function handleRestore(interaction) {
 async function handleConvert(interaction) {
   const ref = interaction.options.getString("license", true);
   const result = await api(`/v1/admin/licenses/${encodeURIComponent(ref)}/convert-lifetime`, {
-    method: "POST", actor: interaction.user.id, body: "{}"
+    method: "POST", product: selectedLicenseProduct(interaction), actor: interaction.user.id, body: "{}"
   });
   return interaction.editReply({ embeds: [embed("Key converted to lifetime", licenseFields(result.license), COLORS.purple)] });
 }
@@ -235,7 +237,7 @@ async function handleTransfer(interaction) {
   if (target.bot) throw new Error("Keys cannot be transferred to bot accounts.");
   const result = await api(`/v1/admin/licenses/${encodeURIComponent(ref)}/transfer`, {
     method: "POST",
-    actor: interaction.user.id,
+    product: selectedLicenseProduct(interaction), actor: interaction.user.id,
     body: JSON.stringify({ discordUserId: target.id, discordUsername: username(target) })
   });
   return interaction.editReply({ embeds: [embed("Key ownership transferred", licenseFields(result.license), COLORS.purple)] });
@@ -247,7 +249,7 @@ async function handleDeleteKey(interaction) {
   }
   const ref = interaction.options.getString("license", true);
   const result = await api(`/v1/admin/licenses/${encodeURIComponent(ref)}`, {
-    method: "DELETE", actor: interaction.user.id, body: JSON.stringify({ confirmation: "DELETE KEY" })
+    method: "DELETE", product: selectedLicenseProduct(interaction), actor: interaction.user.id, body: JSON.stringify({ confirmation: "DELETE KEY" })
   });
   return interaction.editReply({ embeds: [embed("Key permanently deleted", [
     { name: "License ID", value: `\`${result.deleted.id}\`` },
@@ -265,7 +267,7 @@ async function handleDeleteAll(interaction) {
   const scope = interaction.options.getString("scope", true);
   const result = await api("/v1/admin/licenses/bulk-delete", {
     method: "POST",
-    actor: interaction.user.id,
+    product: selectedLicenseProduct(interaction), actor: interaction.user.id,
     timeoutMs: 60000,
     body: JSON.stringify({ scope, confirmation })
   });
@@ -282,7 +284,7 @@ async function handleExtendKey(interaction) {
   const ref = interaction.options.getString("license", true);
   const days = interaction.options.getInteger("days", true);
   const result = await api(`/v1/admin/licenses/${encodeURIComponent(ref)}/extend`, {
-    method: "POST", actor: interaction.user.id, body: JSON.stringify({ days })
+    method: "POST", product: selectedLicenseProduct(interaction), actor: interaction.user.id, body: JSON.stringify({ days })
   });
   return interaction.editReply({ embeds: [embed(`Trial extended by ${days} days`, licenseFields(result.license), COLORS.green)] });
 }
@@ -291,7 +293,7 @@ async function handleExtendAll(interaction) {
   const days = interaction.options.getInteger("days", true);
   const scope = interaction.options.getString("scope", true);
   const result = await api("/v1/admin/licenses/bulk-extend", {
-    method: "POST", actor: interaction.user.id, timeoutMs: 60000,
+    method: "POST", product: selectedLicenseProduct(interaction), actor: interaction.user.id, timeoutMs: 60000,
     body: JSON.stringify({ days, scope })
   });
   return interaction.editReply({ embeds: [embed("Bulk trial extension completed", [
@@ -307,7 +309,7 @@ async function handleExtendAll(interaction) {
 async function handleMaintenance(interaction) {
   const result = await api("/v1/admin/maintenance", {
     method: "POST",
-    actor: interaction.user.id,
+    product: selectedLicenseProduct(interaction), actor: interaction.user.id,
     body: JSON.stringify({
       enabled: interaction.options.getBoolean("enabled", true),
       message: interaction.options.getString("message") || undefined
@@ -328,7 +330,7 @@ async function handleSetVersion(interaction) {
   const message = interaction.options.getString("message") || "";
   const result = await api("/v1/admin/version", {
     method: "POST",
-    actor: interaction.user.id,
+    product: selectedLicenseProduct(interaction), actor: interaction.user.id,
     body: JSON.stringify({ minimumVersion, latestVersion, forceUpdate, updateUrl, message })
   });
   const version = result.version;
@@ -349,7 +351,7 @@ async function handleForceUpdate(interaction) {
   const updateUrl=interaction.options.getString("update_url")?.trim();
   const message=interaction.options.getString("message")?.trim();
   if(enabled&&(!version||!updateUrl))throw new Error("When enabling, provide version and update_url. Upload the release before requiring it.");
-  const result=await api("/v1/admin/force-update",{method:"POST",actor:interaction.user.id,body:JSON.stringify({enabled,version,updateUrl,message})});
+  const result=await api("/v1/admin/force-update",{method:"POST",product:selectedLicenseProduct(interaction),actor:interaction.user.id,body:JSON.stringify({enabled,version,updateUrl,message})});
   const state=result.version;
   return interaction.editReply({embeds:[embed(enabled?"Update required":"Update requirement released",[
     {name:"Required version",value:state.requiredVersion,inline:true},
@@ -361,7 +363,7 @@ async function handleForceUpdate(interaction) {
 }
 
 async function handleVersionStatus(interaction) {
-  const result = await api("/v1/admin/version", { actor: interaction.user.id });
+  const result = await api("/v1/admin/version", { product: selectedLicenseProduct(interaction), actor: interaction.user.id });
   const version = result.version;
   return interaction.editReply({ embeds: [embed("Quilted Tweaks version control", [
     { name: "Minimum allowed", value: `\`${version.minimumVersion}\``, inline: true },
@@ -374,7 +376,7 @@ async function handleVersionStatus(interaction) {
 }
 
 async function handleSystemStatus(interaction) {
-  const result = await api("/v1/admin/status", { actor: interaction.user.id });
+  const result = await api("/v1/admin/status", { product: selectedLicenseProduct(interaction), actor: interaction.user.id });
   return interaction.editReply({ embeds: [embed("Quilted Tweaks system status", [
     { name: "Backend", value: result.status, inline: true },
     { name: "Latest version", value: result.version, inline: true },
@@ -397,7 +399,7 @@ async function handleAuditLog(interaction) {
   const params = new URLSearchParams({ limit: String(interaction.options.getInteger("limit") || 10) });
   const action = interaction.options.getString("action");
   if (action) params.set("action", action);
-  const result = await api(`/v1/admin/audit?${params}`, { actor: interaction.user.id });
+  const result = await api(`/v1/admin/audit?${params}`, { product: selectedLicenseProduct(interaction), actor: interaction.user.id });
   const lines = result.entries.map(entry =>
     `**${entry.action}** • ${discordTime(entry.created_at)}\nActor: \`${entry.actor || "unknown"}\` • Target: \`${entry.target || "none"}\``
   );
@@ -407,8 +409,8 @@ async function handleAuditLog(interaction) {
 
 async function handleHelp(interaction) {
   return interaction.editReply({ embeds: [embed("Quilted Tweaks Helper commands", [
-    { name: "Everyone (bot DMs)", value: "`/whatsmykey` privately shows all linked keys. `/whatsmytrialkey` recovers the exact latest timed key linked to your account." },
-    { name: "Staff", value: "`/genkey` `/keyinfo user:@customer` `/finduser` `/listkeys` `/resetdevices` `/devices` `/versionstatus` `/systemstatus`" },
+    { name: "Everyone (bot DMs)", value: "`/whatsmykey` privately shows linked keys for the selected app. `/whatsmytrialkey` recovers the latest timed key for that app." },
+    { name: "Staff", value: "`/genkey product:` `/keyinfo user:@customer` `/finduser` `/listkeys` `/resetdevices` `/devices` `/versionstatus` `/systemstatus`" },
     { name: "Admin", value: "`/reissuekey` `/revokekey` `/revokeuser` `/restorekey` `/convertkey` `/transferkey` `/deletekey` `/extendkey` `/extendallkeys` `/maintenance` `/auditlog` `/setupwelcome` `/testwelcome` `/setuptickets`" },
     { name: "Sales", value: "Staff: `/confirm` `/products`\nAdmin/owner: `/addproduct` `/editproduct` `/dashboard` `/sales` `/voidsale` `/expense` `/expenses` `/voidexpense`\nAll sales replies are private. Amounts are USD." },
     { name: "Website key stock (admin/owner)", value: "`/genwebsitekeys` generates 1–1000 one-PC keys without a Discord customer and sends a private TXT. `/websitebatches` lists batches; `/exportwebsitekeys` recovers a batch." },
@@ -509,7 +511,7 @@ client.on("messageCreate", message => {
 });
 
 client.once(Events.ClientReady, async () => {
-  console.log(`Quilted Tweaks Helper 0.12.2 logged in as ${client.user.tag}`);
+  console.log(`Quilted Tweaks Helper 0.13.0 logged in as ${client.user.tag}`);
   console.log(`Registered ${commands.length} guild commands in ${config.guildId}`);
   client.user.setPresence({ activities: [{ name: "Quilted Tweaks Support" }], status: "online" });
   try {

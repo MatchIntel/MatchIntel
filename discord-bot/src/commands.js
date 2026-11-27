@@ -1,3 +1,4 @@
+import { addLicenseProductOption } from './licenseProducts.js';
 import { ChannelType, SlashCommandBuilder } from "discord.js";
 import { salesCommands } from './salesCommands.js';
 import { websiteKeyCommands } from './websiteKeyCommands.js';
@@ -31,6 +32,7 @@ const commandBuilders = [
     .setDescription("Generate a Discord-linked Quilted Tweaks key")
     .addUserOption(option => option.setName("user").setDescription("Discord account that will own the key").setRequired(true))
     .addStringOption(option => option.setName("plan").setDescription("License plan").setRequired(true).addChoices(...planChoices))
+    .addStringOption(addLicenseProductOption)
     .addIntegerOption(option => option.setName("trial_days").setDescription("Trial length; ignored for lifetime").addChoices(...trialChoices))
     .addIntegerOption(option => option.setName("devices").setDescription("One PC per key").setMinValue(1).setMaxValue(1))
     .addStringOption(option => option.setName("note").setDescription("Private staff note").setMaxLength(500)),
@@ -219,17 +221,29 @@ const commandBuilders = [
     .addChannelOption(option => option.setName("channel").setDescription("Defaults to the configured Quilted Tweaks updates channel").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
 ]
 
+for (const command of commandBuilders) {
+  if (command.name === 'bothelp') break;
+  if (command.name === 'genkey') continue;
+  if (command.name === 'resetdevices') {
+    for (const subcommand of command.options) subcommand.addStringOption(addLicenseProductOption);
+  } else {
+    command.addStringOption(addLicenseProductOption);
+  }
+}
+
 export const commands = [...commandBuilders, ...salesCommands, ...websiteKeyCommands].map(command => command.toJSON());
 
 export const publicCommands = [
   new SlashCommandBuilder()
     .setName("whatsmykey")
-    .setDescription("Privately show every Quilted Tweaks key linked to your Discord account")
+    .setDescription("Privately show keys for the selected Quilted Tweaks app")
     .setDMPermission(true)
+    .addStringOption(addLicenseProductOption)
     .toJSON(),
   new SlashCommandBuilder()
     .setName("whatsmytrialkey")
     .setDescription("Recover the latest timed Quilted Tweaks key linked to your account")
     .setDMPermission(true)
+    .addStringOption(addLicenseProductOption)
     .toJSON()
 ];
