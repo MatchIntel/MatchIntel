@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { query, tx } from './db.js';
 import { requireAdmin } from './auth.js';
 import { createQtKey } from './qtLicenses.js';
+import { QT_PRODUCT, qtProduct } from './qtProducts.js';
 import { decryptLicenseKey, encryptLicenseKey, randomUuid, sha256 } from './security.js';
 
 const fail = (status, code, message) => { throw Object.assign(new Error(message), { status, code }); };
@@ -23,18 +24,19 @@ function requestBody(body) {
   if (body.note != null && (typeof body.note !== 'string' || body.note.trim().length > 500 || /[\u0000-\u001f\u007f]/.test(body.note))) fail(400, 'QT-WEBSITE-NOTE', 'Use a plain-text note up to 500 characters.');
   return { count: body.count, plan: body.plan, durationSeconds: body.plan === 'trial' ? days * 86400 : null, note: (body.note ?? '').trim(), requestId: body.requestId };
 }
-const summary = row => ({ id: row.id, plan: row.plan, durationSeconds: Number(row.duration_seconds) || null, count: row.key_count, note: row.note, createdBy: row.created_by, createdAt: row.created_at,
+const summary = (row, product) => ({ id: row.id, product, plan: row.plan, durationSeconds: Number(row.duration_seconds) || null, count: row.key_count, note: row.note, createdBy: row.created_by, createdAt: row.created_at,
   ...(row.remaining_count == null ? {} : { remainingCount: Number(row.remaining_count), unusedCount: Number(row.unused_count), activatedCount: Number(row.activated_count) }) });
 
-export function createWebsiteKeyService({ execute = query, transaction = tx } = {}) {
-  const audit = (c, action, actor, batchId, details) => c.query('INSERT INTO audit_logs(id,action,actor,target,details) VALUES($1,$2,$3,$4,$5)', [randomUuid(), 'qt.website_keys.' + action, actor, batchId, JSON.stringify(details)]);
+export function createWebsiteKeyService({ execute = query, transaction = tx, product = QT_PRODUCT } = {}) {
+  const { tables, auditPrefix } = qtProduct(product);
+  const audit = (c, action, actor, batchId, details) => c.query('INSERT INTO audit_logs(id,action,actor,target,details) VALUES($1,$2,$3,$4,$5)', [randomUuid(), auditPrefix + 'website_keys.' + action, actor, batchId, JSON.stringify(details)]);
   async function get(c, id, unusedOnly) {
-    const batch = (await c.query('SELECT * FROM qt_website_key_batches WHERE id=$1', [id])).rows[0];
+    const batch = (await c.query(`SELECT * FROM ${tables.websiteBatches} WHERE id=$1`, [id])).rows[0];
     if (!batch) fail(404, 'QT-WEBSITE-BATCH-NOT-FOUND', 'Website key batch not found. Use /websitebatches.');
-    const result = await c.query('SELECT key_ciphertext FROM qt_licenses WHERE website_batch_id=$1' + (unusedOnly ? ' AND ' + unused : '') + ' ORDER BY website_batch_position,id', [id]);
+    const result = await c.query(`SELECT key_ciphertext FROM ${tables.licenses} WHERE website_batch_id=$1` + (unusedOnly ? ' AND ' + unused : '') + ' ORDER BY website_batch_position,id', [id]);
     const keys = result.rows.map(row => decryptLicenseKey(row.key_ciphertext));
     if (keys.some(key => !/^QT-(?:[A-F0-9]{4}-){7}[A-F0-9]{4}$/.test(key ?? ''))) fail(503, 'QT-WEBSITE-DECRYPT', 'Cannot recover this batch. Check the unchanged LICENSE_KEY_ENCRYPTION_KEY/JWT_SECRET values; no replacement keys were generated.');
-    return { batch: summary(batch), keys, exportedCount: keys.length, unusedOnly };
+    return { batch: summary(batch, product), keys, exportedCount: keys.length, unusedOnly };
   }
   return {
     async generate(body, actor) {
@@ -42,8 +44,8 @@ export function createWebsiteKeyService({ execute = query, transaction = tx } = 
       const input = requestBody(body), { requestId, ...spec } = input, hash = sha256(JSON.stringify(spec));
       return transaction(async c => {
         // A retry, even after a timeout, recovers this batch rather than minting more keys.
-        await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['qt-website-keys:' + requestId]);
-        const previous = (await c.query('SELECT * FROM qt_website_key_batches WHERE request_id=$1', [requestId])).rows[0];
+        await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [product + ':website-keys:' + requestId]);
+        const previous = (await c.query(`SELECT * FROM ${tables.websiteBatches} WHERE request_id=$1`, [requestId])).rows[0];
         if (previous) {
           if (previous.created_by !== actor || previous.request_hash !== hash) fail(409, 'QT-WEBSITE-RETRY', 'This generation request already belongs to a different batch.');
           const result = await get(c, previous.id, true);
@@ -51,13 +53,13 @@ export function createWebsiteKeyService({ execute = query, transaction = tx } = 
           return { ...result, duplicate: true };
         }
         const batchId = randomUuid();
-        await c.query('INSERT INTO qt_website_key_batches(id,request_id,request_hash,plan,duration_seconds,key_count,note,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)', [batchId, requestId, hash, spec.plan, spec.durationSeconds, spec.count, spec.note, actor]);
+        await c.query(`INSERT INTO ${tables.websiteBatches}(id,request_id,request_hash,plan,duration_seconds,key_count,note,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [batchId, requestId, hash, spec.plan, spec.durationSeconds, spec.count, spec.note, actor]);
         const rows = Array.from({ length: spec.count }, (_, index) => {
           const key = createQtKey();
           return { id: randomUuid(), key_hash: sha256(key), key_prefix: key.slice(0, 12), key_ciphertext: encryptLicenseKey(key), position: index + 1 };
         });
         // One atomic insert; every key still uses the existing one-device activation path.
-        await c.query(`INSERT INTO qt_licenses(id,key_hash,key_prefix,key_ciphertext,plan,duration_seconds,discord_user_id,discord_username,issued_by_discord_id,note,issuance_source,website_batch_id,website_batch_position)
+        await c.query(`INSERT INTO ${tables.licenses}(id,key_hash,key_prefix,key_ciphertext,plan,duration_seconds,discord_user_id,discord_username,issued_by_discord_id,note,issuance_source,website_batch_id,website_batch_position)
           SELECT k.id,k.key_hash,k.key_prefix,k.key_ciphertext,$2,$3,NULL,NULL,$4,$5,'website',$6,k.position
           FROM jsonb_to_recordset($1::jsonb) AS k(id uuid,key_hash text,key_prefix text,key_ciphertext text,position integer)`, [JSON.stringify(rows), spec.plan, spec.durationSeconds, actor, spec.note, batchId]);
         await audit(c, 'generate', actor, batchId, { count: spec.count, plan: spec.plan, durationSeconds: spec.durationSeconds, maxDevices: 1 });
@@ -77,11 +79,11 @@ export function createWebsiteKeyService({ execute = query, transaction = tx } = 
     async list(actor, { limit = 10 } = {}) {
       actorId(actor);
       if (!Number.isInteger(limit) || limit < 1 || limit > 20) fail(400, 'QT-WEBSITE-LIMIT', 'Use a limit from 1 to 20.');
-      const r = await execute(`SELECT b.*, (SELECT count(*)::int FROM qt_licenses WHERE website_batch_id=b.id) AS remaining_count,
-        (SELECT count(*)::int FROM qt_licenses WHERE website_batch_id=b.id AND ${unused}) AS unused_count,
-        (SELECT count(*)::int FROM qt_licenses WHERE website_batch_id=b.id AND activated_at IS NOT NULL) AS activated_count
-        FROM qt_website_key_batches b ORDER BY b.created_at DESC,b.id LIMIT $1`, [limit]);
-      return { batches: r.rows.map(summary) };
+      const r = await execute(`SELECT b.*, (SELECT count(*)::int FROM ${tables.licenses} WHERE website_batch_id=b.id) AS remaining_count,
+        (SELECT count(*)::int FROM ${tables.licenses} WHERE website_batch_id=b.id AND ${unused}) AS unused_count,
+        (SELECT count(*)::int FROM ${tables.licenses} WHERE website_batch_id=b.id AND activated_at IS NOT NULL) AS activated_count
+        FROM ${tables.websiteBatches} b ORDER BY b.created_at DESC,b.id LIMIT $1`, [limit]);
+      return { batches: r.rows.map(row => summary(row, product)) };
     }
   };
 }

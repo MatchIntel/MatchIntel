@@ -8,7 +8,7 @@ process.env.JWT_SECRET='discord-fixture-'.repeat(8);process.env.ADMIN_API_KEY='d
 const {createQtService,createQtRouter,MACRO_PRODUCT}=await import('../src/qtLicenses.js');
 const {createWebsiteKeyService}=await import('../src/websiteKeys.js');
 const {createQuiltedAdminRouter}=await import('../src/quiltedAdmin.js');
-const db=new PGlite();for(const name of ['001_init.sql','009_qt_optimizer_licenses.sql','011_qt_website_key_batches.sql','013_qt_discord_link.sql','014_qt_ultimate_macro_licenses.sql','015_qt_discord_avatars.sql'])await db.exec(await fs.readFile(new URL('../migrations/'+name,import.meta.url),'utf8'));
+const db=new PGlite();for(const name of ['001_init.sql','009_qt_optimizer_licenses.sql','011_qt_website_key_batches.sql','013_qt_discord_link.sql','014_qt_ultimate_macro_licenses.sql','015_qt_discord_avatars.sql','016_qt_macro_website_keys.sql'])await db.exec(await fs.readFile(new URL('../migrations/'+name,import.meta.url),'utf8'));
 const adapt=c=>({query:async(sql,args)=>{const r=await c.query(sql,args);return {rows:r.rows,rowCount:r.rows.length};}}),execute=adapt(db).query,transaction=fn=>db.transaction(c=>fn(adapt(c)));
 const avatar='a_'+'12ab'.repeat(8);
 const owner='111111111111111111',other='222222222222222222',actor='333333333333333333',device='QT1-'+'A'.repeat(64),deviceB='QT1-'+'B'.repeat(64);
@@ -211,4 +211,44 @@ test('invalid Discord avatar values are discarded without blocking verification'
   } finally {
     user = original;
   }
+});
+
+test('Macro website stock stays isolated, recovers safely on retry, and links to Discord on first activation', async () => {
+  const headers = { 'X-Admin-Key': 'discord-admin', 'X-Admin-Actor': actor };
+  const macroRoute = '/v1/qt-macro-admin/website-keys/batches';
+  const optimizerRoute = '/v1/qt-admin/website-keys/batches';
+  const request = { count: 3, plan: 'trial', trialDays: 7, requestId: String(++serial) };
+  const generate = async route => (await api(route, { body: request, headers })).json();
+  const generated = await generate(macroRoute);
+  const retry = await generate(macroRoute);
+  const optimizer = await generate(optimizerRoute);
+  assert.equal(generated.batch.product, MACRO_PRODUCT);
+  assert.equal(generated.keys.length, 3);
+  assert.equal(retry.duplicate, true);
+  assert.deepEqual(retry.keys, generated.keys);
+  assert.notEqual(optimizer.batch.id, generated.batch.id);
+  assert.ok(optimizer.keys.every(key => !generated.keys.includes(key)));
+  const listed = await (await api(macroRoute, { headers })).json();
+  assert.deepEqual(listed.batches.map(batch => batch.id), [generated.batch.id]);
+  await api(optimizerRoute + '/' + generated.batch.id, { headers, status: 404 });
+  await api(macroRoute + '/' + optimizer.batch.id, { headers, status: 404 });
+  const macroKey = generated.keys[0];
+  await api('/v1/qt/licenses/activate', { body: activation(macroKey), status: 404 });
+  const gate = await macro.activate(activation(macroKey));
+  const row = (await execute('SELECT discord_user_id,expires_at FROM qt_macro_licenses WHERE website_batch_id=$1 AND website_batch_position=1', [generated.batch.id])).rows[0];
+  assert.equal(row.discord_user_id, null);
+  assert.equal(row.expires_at, null);
+
+  user = { id: owner, username: 'quilted_test', global_name: 'Quilted Test' };
+  const ticket = new URL(gate.link.startUrl).searchParams.get('ticket');
+  const signIn = await macro.discord.start(ticket);
+  await macro.discord.callback({ code: 'fixture-code', state: new URL(signIn.url).searchParams.get('state') },
+    { [signIn.cookieName]: signIn.cookieValue });
+  const grant = await macro.discord.complete(proof(gate));
+  assert.equal(grant.license.discordLinked, true);
+  assert.ok(Date.parse(grant.license.expiresAt) > Date.now() + 6 * 86400000);
+  const recovered = await (await api(macroRoute + '/' + generated.batch.id, { headers })).json();
+  assert.deepEqual(recovered.keys, generated.keys.slice(1));
+  const full = await (await api(macroRoute + '/' + generated.batch.id + '?unusedOnly=false', { headers })).json();
+  assert.deepEqual(full.keys, generated.keys);
 });

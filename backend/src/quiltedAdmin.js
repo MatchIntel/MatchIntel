@@ -16,8 +16,8 @@ export function createQuiltedAdminRouter({execute=query,transaction=tx,service=c
  const router=Router();router.use(requireAdmin);router.use((_req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
  if(product===QT_PRODUCT){
   router.use('/sales/guilds/:guildId',createSalesRouter({service:createSalesService({execute,transaction})}));
-  router.use('/website-keys',createWebsiteKeyRouter({service:createWebsiteKeyService({execute,transaction})}));
  }
+ router.use('/website-keys',createWebsiteKeyRouter({service:createWebsiteKeyService({execute,transaction,product})}));
  const handle=fn=>async(req,res)=>{try{res.json(await fn(req));}catch(e){res.status(e.status||500).json({code:e.code||'QT-ADMIN',message:e.status?e.message:'Quilted Tweaks administration is temporarily unavailable.'});}};
  const audit=(c,action,actor,target,details={})=>c.query('INSERT INTO audit_logs(id,action,actor,target,details) VALUES($1,$2,$3,$4,$5)',[randomUuid(),auditPrefix+action,actor,target,JSON.stringify(details)]);
  const revokeTokens=async(c,ids)=>{const r=await c.query(`UPDATE ${tables.refreshTokens} SET revoked_at=NOW() WHERE license_id=ANY($1::uuid[]) AND revoked_at IS NULL RETURNING id`,[ids]);return r.rowCount;};
